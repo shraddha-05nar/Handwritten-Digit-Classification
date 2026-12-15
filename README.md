@@ -6,6 +6,7 @@
 Handwritten Digit Classification is a machine learning
 project designed to recognize handwritten numerical
 digits from image inputs.
+This was initially worked on during the LetsGrowMore internship as a Data Science Intern 
 
 The project explores the application of machine learning
 techniques to image classification and demonstrates the
