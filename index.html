@@ -1,0 +1,392 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport"
+      content="width=device-width, initial-scale=1.0">
+
+<title>Digit Recognition Studio</title>
+
+<style>
+* {
+    box-sizing: border-box;
+}
+
+body {
+    background: #f5effb;
+    color: #49315f;
+    font-family: Arial, sans-serif;
+    margin: 0;
+    padding: 32px 16px;
+}
+
+.container {
+    max-width: 900px;
+    margin: auto;
+}
+
+h1 {
+    text-align: center;
+    font-size: 32px;
+    margin-bottom: 8px;
+}
+
+.subtitle {
+    text-align: center;
+    color: #836c9c;
+    margin-bottom: 32px;
+}
+
+.grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 20px;
+}
+
+.card {
+    background: white;
+    padding: 25px;
+    border-radius: 20px;
+    box-shadow: 0 8px 30px #49315f12;
+}
+
+canvas {
+    background: white;
+    border: 2px dashed #c9b2e0;
+    border-radius: 14px;
+    width: 100%;
+    max-width: 280px;
+    aspect-ratio: 1;
+    touch-action: none;
+    cursor: crosshair;
+    display: block;
+    margin: 20px auto;
+}
+
+button {
+    background: #9169c1;
+    color: white;
+    border: none;
+    border-radius: 10px;
+    padding: 12px 20px;
+    cursor: pointer;
+    font-size: 15px;
+}
+
+button:hover {
+    background: #7852aa;
+}
+
+#digit {
+    text-align: center;
+    font-size: 100px;
+    font-weight: bold;
+    color: #9169c1;
+    margin: 12px 0;
+}
+
+#confidence {
+    text-align: center;
+    color: #66517a;
+    font-size: 20px;
+}
+
+.bar-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 12px 0;
+}
+
+.track {
+    flex: 1;
+    height: 12px;
+    background: #eee5f7;
+    border-radius: 10px;
+    overflow: hidden;
+}
+
+.fill {
+    height: 100%;
+    background: #a183cd;
+    border-radius: 10px;
+    transition: width 0.25s;
+}
+
+.percentage {
+    width: 65px;
+    text-align: right;
+}
+
+#status {
+    min-height: 24px;
+    color: #836c9c;
+    text-align: center;
+}
+
+@media (max-width: 650px) {
+    .grid {
+        grid-template-columns: 1fr;
+    }
+}
+</style>
+</head>
+
+<body>
+<div class="container">
+
+    <h1>Digit Recognition Studio</h1>
+    <p class="subtitle">
+        Explore handwritten digit recognition with a CNN
+    </p>
+
+    <div class="grid">
+
+        <div class="card">
+            <h2>Draw a digit</h2>
+
+            <canvas id="canvas"
+                    width="280"
+                    height="280"></canvas>
+
+            <p id="status">
+                Draw any digit from 0 to 9
+            </p>
+
+            <button onclick="clearCanvas()">
+                Clear
+            </button>
+        </div>
+
+        <div class="card">
+            <h2>Prediction</h2>
+
+            <div id="digit">—</div>
+            <div id="confidence">
+                Waiting for a drawing
+            </div>
+
+            <h3>Class probabilities</h3>
+
+            <div id="probabilities"></div>
+        </div>
+
+    </div>
+
+</div>
+
+<script>
+
+const canvas = document.getElementById("canvas");
+const ctx = canvas.getContext("2d");
+
+const digit = document.getElementById("digit");
+const confidence = document.getElementById("confidence");
+const status = document.getElementById("status");
+const probabilityBox =
+    document.getElementById("probabilities");
+
+let drawing = false;
+let hasInk = false;
+let timer;
+let requestVersion = 0;
+
+// Set canvas background
+function resetBackground() {
+    ctx.fillStyle = "white";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    ctx.strokeStyle = "black";
+    ctx.fillStyle = "black";
+
+    ctx.lineWidth = 18;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+}
+
+resetBackground();
+
+// Get correct mouse or touch coordinates
+function getPosition(event) {
+
+    const rect = canvas.getBoundingClientRect();
+
+    return {
+        x: (event.clientX - rect.left)
+           * canvas.width / rect.width,
+
+        y: (event.clientY - rect.top)
+           * canvas.height / rect.height
+    };
+}
+
+// Start drawing
+canvas.addEventListener("pointerdown", event => {
+
+    clearTimeout(timer);
+    requestVersion++;
+
+    drawing = true;
+    hasInk = true;
+
+    canvas.setPointerCapture(event.pointerId);
+
+    const position = getPosition(event);
+
+    ctx.beginPath();
+    ctx.arc(position.x, position.y,
+            ctx.lineWidth / 2, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.moveTo(position.x, position.y);
+
+    status.textContent = "Drawing...";
+});
+
+// Continue drawing
+canvas.addEventListener("pointermove", event => {
+
+    if (!drawing) return;
+
+    const position = getPosition(event);
+
+    ctx.lineTo(position.x, position.y);
+    ctx.stroke();
+});
+
+// Predict shortly after the user stops drawing
+function stopDrawing() {
+
+    if (!drawing) return;
+
+    drawing = false;
+
+    clearTimeout(timer);
+
+    const version = ++requestVersion;
+
+    timer = setTimeout(
+        () => predictDigit(version),
+        400
+    );
+}
+
+canvas.addEventListener("pointerup", stopDrawing);
+canvas.addEventListener("pointercancel", stopDrawing);
+
+// Send canvas image to FastAPI
+async function predictDigit(version) {
+
+    if (!hasInk || version !== requestVersion) return;
+
+    status.textContent = "Recognizing digit...";
+
+    try {
+
+        const blob = await new Promise(resolve =>
+            canvas.toBlob(resolve, "image/png")
+        );
+
+        if (!blob) {
+            throw new Error("Unable to read drawing.");
+        }
+
+        const formData = new FormData();
+
+        formData.append("file", blob, "digit.png");
+
+        const response = await fetch("/predict", {
+            method: "POST",
+            body: formData
+        });
+
+        if (!response.ok) {
+            throw new Error(
+                `Prediction failed: ${response.status}`
+            );
+        }
+
+        const data = await response.json();
+
+        // Ignore an older response after new drawing
+        if (version !== requestVersion) return;
+
+        digit.textContent = data.digit;
+
+        confidence.textContent =
+            (data.confidence * 100).toFixed(2)
+            + "% confidence";
+
+        status.textContent =
+            data.confidence >= 0.60
+            ? "Prediction complete!"
+            : "Low confidence — try writing more clearly.";
+
+        showProbabilities(data.probabilities);
+
+    } catch (error) {
+
+        if (version !== requestVersion) return;
+
+        status.textContent = error.message;
+    }
+}
+
+// Display class probabilities
+function showProbabilities(values) {
+
+    probabilityBox.innerHTML = "";
+
+    values.forEach((value, index) => {
+
+        const percentage = value * 100;
+
+        probabilityBox.innerHTML += `
+            <div class="bar-row">
+                <span>${index}</span>
+
+                <div class="track">
+                    <div class="fill"
+                         style="width:${percentage}%">
+                    </div>
+                </div>
+
+                <span class="percentage">
+                    ${percentage.toFixed(1)}%
+                </span>
+            </div>
+        `;
+    });
+}
+
+// Reset canvas and prediction
+function clearCanvas() {
+
+    clearTimeout(timer);
+
+    requestVersion++;
+
+    drawing = false;
+    hasInk = false;
+
+    resetBackground();
+
+    digit.textContent = "—";
+
+    confidence.textContent =
+        "Waiting for a drawing";
+
+    status.textContent =
+        "Draw any digit from 0 to 9";
+
+    showProbabilities(Array(10).fill(0));
+}
+
+showProbabilities(Array(10).fill(0));
+
+</script>
+
+</body>
+</html>
